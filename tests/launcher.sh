@@ -176,6 +176,49 @@ refuses_when_own_copy_of_shared_path_cannot_be_moved() {
     [ "$(ls "$mods")" = save ] || fail "launcher changed the own copy: $(ls "$mods")"
 }
 
+shared_file() {
+    register --shared settings.json
+    local own="$state/homes/42/.var/app/$app/settings.json" other="$state/homes/43/.var/app/$app/settings.json"
+    put "$own" from42
+    assert_starts_with_data_of 42
+    assert_starts_with_data_of 42
+    log_in 43
+    put "$other" from43
+    assert_starts_with_data_of 43
+    [ "$(cat "$own" "$other")" = $'from42\nfrom42' ] || fail "accounts do not share the file: $(cat "$own" "$other")"
+    [ "$(cat "$other.local")" = from43 ] || fail "own copy of account 43 is gone"
+    log_in 44
+    assert_starts_with_data_of 44
+    [ "$(cat "$data/settings.json")" = from42 ] || fail "account 44 does not get the shared file"
+}
+
+keeps_shared_file_when_it_cannot_be_moved() {
+    register --shared settings.json
+    local own="$state/homes/42/.var/app/$app/settings.json"
+    put "$own" own
+    PATH="$work/broken-mv:$PATH" assert_refuses_naming "$own"
+    [ ! -L "$own" ] && [ "$(cat "$own")" = own ] || fail "own file is gone"
+    assert_starts_with_data_of 42
+    [ "$(cat "$data/settings.json")" = own ] || fail "app does not see its own file"
+}
+
+keeps_shared_file_when_shared_directory_cannot_be_created() {
+    register --shared cfg/settings.json
+    local own="$state/homes/42/.var/app/$app/cfg/settings.json"
+    put "$own" own
+    put "$state/shared/$app" file
+    assert_refuses_naming "$own"
+    [ ! -L "$own" ] && [ "$(cat "$own")" = own ] || fail "own file is gone"
+}
+
+keeps_file_in_place_of_app_data() {
+    register
+    put "$data" file
+    put "$state/homes/42/.var" file
+    assert_refuses_naming "$data"
+    [ ! -L "$data" ] && [ "$(cat "$data")" = file ] || fail "file is gone"
+}
+
 shell_characters_in_root() {
     # shellcheck disable=SC2016
     state="$HOME/"'a "b" $HOME `touch pwned` $(touch pwned)'
@@ -213,6 +256,10 @@ for name in \
     repeated_unregister_and_register \
     shared_path_with_earlier_local_copies \
     refuses_when_own_copy_of_shared_path_cannot_be_moved \
+    shared_file \
+    keeps_shared_file_when_it_cannot_be_moved \
+    keeps_shared_file_when_shared_directory_cannot_be_created \
+    keeps_file_in_place_of_app_data \
     shell_characters_in_root \
     relative_root \
     root_set_only_at_register; do

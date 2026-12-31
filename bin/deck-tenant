@@ -83,9 +83,12 @@ link_to_copy() {
         fi
     fi
     if [ "$(readlink "$path")" != "$copy" ]; then
-        mkdir -p "$(dirname "$path")" && ln -sfnT "$copy" "$path" || return
+        local replace=()
+        [ ! -L "$path" ] || replace=(-fn)
+        mkdir -p "$(dirname "$path")" || return
+        ln -sT "${replace[@]}" "$copy" "$path" || [ "$(readlink "$path")" = "$copy" ] || return
     fi
-    mkdir -p "$copy"
+    [ -e "$copy" ] || mkdir -p "$copy"
 }
 
 # _shared <app-id> <tenant> <rel>… : ensure per-app canonical subpaths inside
