@@ -134,7 +134,7 @@ version. After each update, run `deck-tenant register` again with the same
 options for every registered app, before you collect garbage.
 
 `nix develop` gives you the lint tools, and `nix flake check` builds the package
-and runs the lints.
+and runs the lints and the launcher test.
 
 ## Use
 
