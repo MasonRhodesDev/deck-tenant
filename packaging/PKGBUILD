@@ -1,7 +1,7 @@
 # Maintainer: Mason Rhodes <mrhodesdev@gmail.com>
 #
-# Arch package for deck-tenant. SteamOS is Arch-based, so this is the single
-# packaging target — no RPM spec / COPR on purpose.
+# Arch package for deck-tenant. SteamOS is Arch-based, so there is no
+# RPM spec / COPR on purpose.
 #
 # Version source of truth: pkgver below. There is no Cargo.toml here, so the
 # CI version gate only checks release tag == pkgver.
