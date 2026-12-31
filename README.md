@@ -32,8 +32,8 @@ the active tenant (`loginusers.vdf` `MostRecent`).
 
 Prebuilt packages come from the [`[mason]` pacman
 repo](https://github.com/MasonRhodesDev/arch-repo). SteamOS is Arch-based, so
-the Arch package is the **only** packaging target — there is deliberately no
-RPM spec / COPR for this repo.
+the Arch package is the main packaging target. The repo is also a Nix flake.
+There is deliberately no RPM spec or COPR.
 
 ### Steam Deck / SteamOS (user-level pacman root, no sudo)
 
@@ -88,6 +88,53 @@ Server = https://masonrhodesdev.github.io/arch-repo/x86_64
 sudo pacman -Sy deck-tenant
 deck-tenant setup   # enables the per-user guard units
 ```
+
+### Nix (x86_64-linux and aarch64-linux)
+
+The repo is a flake:
+
+```sh
+nix build github:MasonRhodesDev/deck-tenant
+nix profile install github:MasonRhodesDev/deck-tenant
+```
+
+Do not run `deck-tenant setup` for a Nix install. It supports only the Arch
+package and exits with an error. After `nix profile install`, enable the guard
+units from the profile instead:
+
+```sh
+mkdir -p ~/.config/systemd/user
+ln -sf ~/.nix-profile/lib/systemd/user/deck-tenant-* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now deck-tenant-login.path \
+    deck-tenant-steamwatch.path deck-tenant-steamwatch.service
+```
+
+The units follow the profile. After an update, run
+`systemctl --user daemon-reload` or log in again.
+
+On NixOS, add the flake as the input `deck-tenant`, then add this to the
+configuration, where `package` is
+`inputs.deck-tenant.packages.${system}.default` or `pkgs.deck-tenant` from
+`overlays.default`:
+
+```nix
+environment.systemPackages = [ package ];
+systemd.packages = [ package ];
+systemd.user.targets.default.wants = [
+  "deck-tenant-login.path"
+  "deck-tenant-steamwatch.path"
+  "deck-tenant-steamwatch.service"
+];
+```
+
+`flatpak` must be on the `PATH` of the user services. The launchers that
+`deck-tenant register` writes contain the Nix store path of the installed
+version. After each update, run `deck-tenant register` again with the same
+options for every registered app, before you collect garbage.
+
+`nix develop` gives you the lint tools, and `nix flake check` builds the package
+and runs the lints.
 
 ## Use
 
