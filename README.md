@@ -103,7 +103,9 @@ package and exits with an error. After `nix profile install`, enable the guard
 units from the profile instead:
 
 ```sh
-systemctl --user link ~/.nix-profile/lib/systemd/user/deck-tenant-*
+mkdir -p ~/.config/systemd/user
+ln -sf ~/.nix-profile/lib/systemd/user/deck-tenant-* ~/.config/systemd/user/
+systemctl --user daemon-reload
 systemctl --user enable --now deck-tenant-login.path \
     deck-tenant-steamwatch.path deck-tenant-steamwatch.service
 ```
