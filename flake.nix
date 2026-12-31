@@ -112,6 +112,12 @@
 
       checks = forAllSystems (pkgs: {
         deck-tenant = self.packages.${pkgs.stdenv.hostPlatform.system}.deck-tenant;
+        launcher = pkgs.runCommand "deck-tenant-launcher-test" { } ''
+          bash ${./tests/launcher.sh} ${
+            pkgs.lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.deck-tenant
+          }
+          touch $out
+        '';
         lint =
           pkgs.runCommand "deck-tenant-lint"
             {
@@ -121,7 +127,7 @@
               ];
             }
             ''
-              shellcheck ${./bin/deck-tenant} ${./bin/deck-tenant-guard}
+              shellcheck ${./bin/deck-tenant} ${./bin/deck-tenant-guard} ${./tests/launcher.sh}
               export PYTHONPYCACHEPREFIX=$TMPDIR/pycache
               python -m py_compile ${./bin/deck-tenant-steam-sync}
               touch $out

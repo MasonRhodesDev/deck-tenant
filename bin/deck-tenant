@@ -181,8 +181,10 @@ if [ -e "\$real_dir" ] && [ ! -L "\$real_dir" ]; then
         mv "\$real_dir" "\$tenant_dir"
     fi
 fi
-mkdir -p "\$tenant_dir"
-ln -sfn "\$tenant_dir" "\$real_dir"
+if ! { mkdir -p "\$tenant_dir" "\$(dirname "\$real_dir")" && ln -sfnT "\$tenant_dir" "\$real_dir"; }; then
+    echo "deck-tenant: not starting $app_id, because \$real_dir cannot be linked to the data of account \$current" >&2
+    exit 1
+fi
 $shared_call
 
 flags=()
