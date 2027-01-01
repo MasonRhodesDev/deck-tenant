@@ -23,7 +23,7 @@ other_disk=
 for dir in "${halves[@]}"; do
     [ "$(stat -c %d "$dir" 2>/dev/null || stat -c %d "$work")" = "$(stat -c %d "$work")" ] || { other_disk=$(mktemp -d -p "$dir"); break; }
 done
-trap 'rm -rf "$work" ${other_disk:+"$other_disk"}' EXIT
+trap 'chmod -R u+w "$work" ${other_disk:+"$other_disk"}; rm -rf "$work" ${other_disk:+"$other_disk"}' EXIT
 
 write_stub "$work/bin/systemctl" 'exit 0'
 write_stub "$work/bin/flatpak" '
@@ -78,6 +78,11 @@ echo "No space left on device" >&2
 exit 1'
 done
 sed -i 's|^cp |PATH=${PATH/"${0%/*}:"/} cp |' "$work"/full-disk/*
+write_stub "$work/stopped-copy/cp" '
+PATH=${PATH/"${0%/*}:"/}
+cp "$@"
+[ -z "${KILLED-}" ] || kill -9 "$PPID"
+exit 1'
 write_stub "$work/slow-copy/cp" '
 PATH=${PATH/"${0%/*}:"/}
 race-at cp
@@ -591,6 +596,76 @@ move_to_another_file_system_stops_half_way() {
     assert_contents_under "$state" original second
 }
 
+put_read_only() {
+    put "$1/save" original
+    put "$1/ro/save" second
+    chmod 555 "$1/ro"
+}
+
+assert_read_only_copy() {
+    assert_contents_under "$1/" original second
+    [ "$(stat -c %a "$1/ro")" = 555 ] || fail "$1/ro has mode $(stat -c %a "$1/ro")"
+}
+
+copies_read_only_directory_again_after_a_stop() {
+    [ -n "$other_disk" ] || fail "this case needs /dev/shm or TMPDIR on another file system"
+    state="$other_disk/read-only"
+    DECK_TENANT_ROOT="$state" register
+    put_read_only "$data"
+    KILLED=1 PATH="$work/stopped-copy:$PATH" "$launcher" 2> /dev/null && fail "the killed start succeeded"
+    PATH="$work/stopped-copy:$PATH" assert_refuses_naming "$data"
+    [ -z "$(find "$state" -name '*partial*')" ] || fail "the partial copy stays"
+    assert_read_only_copy "$data"
+    assert_starts_with_data_of 42
+    assert_read_only_copy "$data"
+    assert_read_only_copy "$data.pre-deck-tenant"
+}
+
+unregisters_read_only_directory_after_a_stop() {
+    register
+    assert_starts_with_data_of 42
+    put_read_only "$data"
+    (KILLED=1 PATH="$work/stopped-copy:$PATH" unregister) 2> /dev/null && fail "the killed unregister succeeded"
+    unregister
+    [ ! -L "$data" ] || fail "app data is still a link"
+    assert_read_only_copy "$data"
+    assert_read_only_copy "$state/homes/42/.var/app/$app"
+}
+
+without_disk_space() {
+    (trap '' XFSZ; ulimit -f 0; "$@" 2>&1)
+}
+
+keeps_app_list_when_it_cannot_be_written() {
+    local list="$HOME/.config/deck-tenant/apps.tsv" before out
+    register
+    "$deck_tenant" register --app-id org.example.Two --name Two > /dev/null
+    before=$(cat "$list")
+    out=$(without_disk_space "$deck_tenant" register --app-id org.example.Three --name Three) && fail "register succeeded"
+    [[ $out == *"not registering org.example.Three"* ]] || fail "wrong message: $out"
+    [ "$(cat "$list")" = "$before" ] || fail "register changed the list: $(cat "$list")"
+    assert_starts_with_data_of 42
+    out=$(without_disk_space "$deck_tenant" unregister org.example.Two) && fail "unregister succeeded"
+    [[ $out == *"org.example.Two stays in the list"* ]] || fail "wrong message: $out"
+    [ "$(cat "$list")" = "$before" ] || fail "unregister changed the list: $(cat "$list")"
+    "$deck_tenant" unregister org.example.Two > /dev/null
+    unregister
+    [ ! -s "$list" ] || fail "the list still holds $(cat "$list")"
+}
+
+names_the_target_of_a_removed_link() {
+    register
+    put "$HOME/card/save" original
+    mkdir -p "$HOME/.var/app"
+    ln -s "$HOME/card" "$data"
+    assert_starts_with_data_of 42
+    grep -qF "removed the link $data to $HOME/card" "$HOME/stderr" || fail "wrong message: $(cat "$HOME/stderr")"
+    assert_file "$HOME/card/save" original
+    log_in 43
+    assert_starts_with_data_of 43
+    [ ! -s "$HOME/stderr" ] || fail "message at a normal account change: $(cat "$HOME/stderr")"
+}
+
 starts_while_login_file_is_rewritten() {
     register
     race_at flock ': > "$DECK_TENANT_LOGINUSERS"
@@ -733,6 +808,10 @@ for name in \
     start_during_unregister_with_own_copy \
     unregister_keeps_everything_when_the_copy_fails \
     move_to_another_file_system_stops_half_way \
+    copies_read_only_directory_again_after_a_stop \
+    unregisters_read_only_directory_after_a_stop \
+    keeps_app_list_when_it_cannot_be_written \
+    names_the_target_of_a_removed_link \
     starts_while_login_file_is_rewritten \
     refuses_when_login_file_stays_incomplete \
     guard_ignores_incomplete_login_file \
