@@ -74,6 +74,13 @@ set_aside() {
     [ -e "$1" ] || [ -L "$1" ] || echo "deck-tenant: kept the existing $1 as $backup" >&2
 }
 
+lock_links() {
+    if ! { mkdir -p "$STATE_ROOT" && exec 9< "$STATE_ROOT" && flock -w 30 9; }; then
+        echo "deck-tenant: not starting $1, because $STATE_ROOT cannot be locked. Another start may still be moving app data" >&2
+        exit 1
+    fi
+}
+
 link_to_copy() {
     local copy="$1" path="$2" suffix="$3"
     if [ -e "$path" ] && [ ! -L "$path" ]; then
@@ -120,6 +127,9 @@ cmd__link() {
     local app_id="$1" tenant="$2"
     local tenant_dir="$STATE_ROOT/homes/$tenant/.var/app/$app_id"
     local real_dir="$HOME/.var/app/$app_id"
+    [ "$(active_id)" = "$tenant" ] || {
+        echo "deck-tenant: not starting $app_id, because account $tenant is no longer active" >&2
+        exit 1; }
     link_to_copy "$tenant_dir" "$real_dir" .pre-deck-tenant || {
         echo "deck-tenant: not starting $app_id, because $real_dir cannot be linked to $tenant_dir" >&2
         exit 1; }
@@ -370,8 +380,8 @@ case "${1:-}" in
     unregister) shift; cmd_unregister "$@" ;;
     ps)       cmd_ps ;;
     _track)   shift; cmd__track "$@" ;;
-    _link)    shift; cmd__link "$@" ;;
-    _shared)  shift; cmd__shared "$@" ;;
+    _link)    shift; lock_links "$1"; cmd__link "$@" ;;
+    _shared)  shift; lock_links "$1"; cmd__shared "$@" ;;
     list)     cmd_list ;;
     setup)    cmd_setup ;;
     *) awk 'NR < 2 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; exit 2 ;;
