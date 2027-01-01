@@ -24,6 +24,14 @@ if [ \"\$1\" = run ]; then
 fi"
 write_stub "$work/broken-mv/mv" 'echo "mv: broken" >&2; exit 1'
 write_stub "$work/broken-ln/ln" 'echo "ln: broken" >&2; exit 1'
+write_stub "$work/late-mv/mv" "
+PATH=\${PATH#*:}
+if mkdir \"\$HOME/raced\" 2>/dev/null; then
+    [ -z \"\${RACE_ACCOUNT-}\" ] || sed -i \"s/\\\"[0-9]\{17\}\\\"/\\\"\$((76561197960265728 + RACE_ACCOUNT))\\\"/\" \"\$DECK_TENANT_LOGINUSERS\"
+    \"\$HOME/.local/bin/tenant-example\" || touch \"\$HOME/race-refused\"
+fi
+mv \"\$@\" || exit
+[ -z \"\${SKIP_FAILS-}\" ] || [ ! -L \"\${@: -2:1}\" ]"
 export PATH="$work/bin:$PATH"
 unset DECK_TENANT_ROOT XDG_CONFIG_HOME
 
@@ -219,6 +227,49 @@ keeps_file_in_place_of_app_data() {
     [ ! -L "$data" ] && [ "$(cat "$data")" = file ] || fail "file is gone"
 }
 
+assert_second_launch_ran() {
+    [ -d "$HOME/raced" ] && [ ! -e "$HOME/race-refused" ] || fail "the second launch did not start the app"
+}
+
+keeps_shared_file_when_another_launch_moves_it_first() {
+    register --shared settings.json
+    local own="$state/homes/42/.var/app/$app/settings.json"
+    put "$state/shared/$app/settings.json" canonical
+    put "$own" own
+    PATH="$work/late-mv:$PATH" assert_starts_with_data_of 42
+    assert_second_launch_ran
+    [ ! -L "$own.local" ] && [ "$(cat "$own.local")" = own ] || fail "own file is gone"
+    [ "$(cat "$own")" = canonical ] || fail "app does not see the shared file"
+}
+
+keeps_file_in_place_of_app_data_when_another_launch_moves_it_first() {
+    register
+    put "$data" file
+    mkdir -p "$state/homes/42/.var/app/$app"
+    PATH="$work/late-mv:$PATH" assert_starts_with_data_of 42
+    assert_second_launch_ran
+    [ ! -L "$data.pre-deck-tenant" ] && [ "$(cat "$data.pre-deck-tenant")" = file ] || fail "file is gone"
+}
+
+starts_when_a_skipped_move_is_an_error() {
+    export SKIP_FAILS=1
+    keeps_shared_file_when_another_launch_moves_it_first
+}
+
+keeps_both_files_when_another_account_shares_first() {
+    register --shared settings.json
+    local own="$state/homes/42/.var/app/$app/settings.json" other="$state/homes/43/.var/app/$app/settings.json"
+    put "$own" from42
+    put "$other" from43
+    RACE_ACCOUNT=43 PATH="$work/late-mv:$PATH" "$launcher" 2> "$HOME/stderr" && fail "launcher did not refuse"
+    assert_second_launch_ran
+    grep -q "not starting $app, because $own " "$HOME/stderr" || fail "message does not name $own: $(cat "$HOME/stderr")"
+    [ "$(cat "$own" "$other")" = $'from42\nfrom43' ] || fail "a file is gone: $(cat "$own" "$other")"
+    log_in 42
+    assert_starts_with_data_of 42
+    [ "$(cat "$own.local" "$own")" = $'from42\nfrom43' ] || fail "the next start does not repair the shared file"
+}
+
 shell_characters_in_root() {
     # shellcheck disable=SC2016
     state="$HOME/"'a "b" $HOME `touch pwned` $(touch pwned)'
@@ -260,6 +311,10 @@ for name in \
     keeps_shared_file_when_it_cannot_be_moved \
     keeps_shared_file_when_shared_directory_cannot_be_created \
     keeps_file_in_place_of_app_data \
+    keeps_shared_file_when_another_launch_moves_it_first \
+    keeps_file_in_place_of_app_data_when_another_launch_moves_it_first \
+    starts_when_a_skipped_move_is_an_error \
+    keeps_both_files_when_another_account_shares_first \
     shell_characters_in_root \
     relative_root \
     root_set_only_at_register; do

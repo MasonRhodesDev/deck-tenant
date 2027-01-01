@@ -229,7 +229,7 @@ flowchart TD
   `~/.local/share/deck-tenant/shared/<app-id>/`. The first account that
   brings real data at a shared subpath seeds the canonical copy; a later
   account's own copy is set aside as `<path>.local`, or `<path>.local.2` and so on when
-  that name is taken. It is never merged or lost.
+  that name is taken. It is not merged.
 - **Process tracking** — every launch is ownership-tagged: flatpak instances
   are recorded (instance-id → tenant) by `deck-tenant _track`. `deck-tenant
   ps` lists them; the guard kills precisely by owner.

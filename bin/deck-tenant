@@ -70,7 +70,8 @@ set_aside() {
         n=$((n + 1))
         backup="$1$2.$n"
     done
-    mv -T "$1" "$backup" && echo "deck-tenant: kept the existing $1 as $backup" >&2
+    mv -nT "$1" "$backup"
+    [ -e "$1" ] || [ -L "$1" ] || echo "deck-tenant: kept the existing $1 as $backup" >&2
 }
 
 link_to_copy() {
@@ -79,7 +80,7 @@ link_to_copy() {
         if [ -e "$copy" ]; then
             set_aside "$path" "$suffix"
         else
-            mkdir -p "$(dirname "$copy")" && mv -T "$path" "$copy"
+            mkdir -p "$(dirname "$copy")" && mv -nT "$path" "$copy"
         fi
     fi
     if [ "$(readlink "$path")" != "$copy" ]; then
