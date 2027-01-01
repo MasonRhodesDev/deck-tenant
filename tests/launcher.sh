@@ -18,6 +18,14 @@ write_stub() {
     chmod +x "$1"
 }
 
+mapfile -t halves < <(printf '%s\n' /dev/shm "${TMPDIR:-/tmp}")
+other_disk=
+for dir in "${halves[@]}"; do
+    [ "$(stat -c %d "$dir" 2>/dev/null || stat -c %d "$work")" = "$(stat -c %d "$work")" ] || { other_disk=$(mktemp -d -p "$dir"); break; }
+done
+trap 'rm -rf "$work" ${other_disk:+"$other_disk"}' EXIT
+
+write_stub "$work/bin/systemctl" 'exit 0'
 write_stub "$work/bin/flatpak" '
 if [ "$1" = run ]; then
     readlink "$HOME/.var/app/$2" > "${STARTED:-$HOME/started}" || echo "no link" > "${STARTED:-$HOME/started}"
@@ -47,17 +55,33 @@ printf "\"users\" { \"%s\" { \"MostRecent\" \"1\" } }" "$((76561197960265728 + $
 write_stub "$work/race/mv" '
 PATH=${PATH/"${0%/*}:"/}
 race-at mv
+[ ! -L "${@: -2:1}" ] || race-at link
 mv "$@" || exit
 [ -z "${SKIP_FAILS-}" ] || [ ! -e "${@: -2:1}" ]'
 write_stub "$work/race/ln" '
 PATH=${PATH/"${0%/*}:"/}
 path="${@: -1}"
 [ -z "${APP_RECREATES_DATA-}" ] || [ ! -s "$HOME/second-started" ] || [ -e "$path" ] || [ -L "$path" ] || mkdir "$path"
+[ "$1" != -sT ] || race-at ln
+[ "$1" != -sT ] || [ ! -L "$path" ] || race-at link
 ln "$@"'
 cat > "$work/race-in-set-aside" <<'HOOK'
 set -T
 trap '[ "${FUNCNAME[0]-}" != set_aside ] || race-at set_aside' DEBUG
 HOOK
+for tool in cp mv; do
+    write_stub "$work/full-disk/$tool" '
+mkdir -p "${@: -1}"
+cp "${@: -2:1}/save" "${@: -1}/"
+[ -z "${KILLED-}" ] || kill -9 "$PPID"
+echo "No space left on device" >&2
+exit 1'
+done
+sed -i 's|^cp |PATH=${PATH/"${0%/*}:"/} cp |' "$work"/full-disk/*
+write_stub "$work/slow-copy/cp" '
+PATH=${PATH/"${0%/*}:"/}
+race-at cp
+cp "$@"'
 write_stub "$work/broken-mv/mv" 'echo "mv: broken" >&2; exit 1'
 write_stub "$work/broken-ln/ln" 'echo "ln: broken" >&2; exit 1'
 export PATH="$work/bin:$PATH"
@@ -313,7 +337,7 @@ two_launches_with_backup_name_picked_late() {
 
 launch_while_account_changes() {
     race_at mv "log-in 43; second-launch"
-    "$launcher" 2> "$HOME/stderr" || fail "launcher exited with $?: $(cat "$HOME/stderr")"
+    assert_refuses_naming "account 42"
     assert_second_launch_starts_with_data_of 43
 }
 
@@ -341,7 +365,8 @@ two_accounts_when_the_second_has_a_copy() {
     put "$state/homes/43/.var/app/$app/save" from43
     launch_while_account_changes
     assert_accounts_are_separate
-    assert_contents_under "$state/homes/42" original
+    [ -z "$(find "$state/homes/42" -name save)" ] || fail "account 42 took over data without an owner"
+    assert_contents_under "$HOME/.var/app" original
     assert_contents_under "$state/homes/43" from43
 }
 
@@ -374,7 +399,7 @@ echo $? > "$HOME/second-code"'
     assert_race_ran
     [ "$(cat "$HOME/second-code")" = 1 ] || fail "the second launch exited with $(cat "$HOME/second-code"), expected 1"
     [ ! -e "$HOME/second-started" ] || fail "the second launch started the app"
-    grep -q "not starting $app, because $state cannot be locked" "$HOME/second-stderr" || fail "wrong message: $(cat "$HOME/second-stderr")"
+    grep -q "not starting $app, because another start, register or unregister" "$HOME/second-stderr" || fail "wrong message: $(cat "$HOME/second-stderr")"
 }
 
 shared_step_of_old_launcher_waits() {
@@ -385,7 +410,7 @@ echo \$? > \"\$HOME/second-code\""
     assert_starts_with_data_of 42
     assert_race_ran
     [ "$(cat "$HOME/second-code")" = 1 ] || fail "_shared exited with $(cat "$HOME/second-code"), expected 1"
-    grep -q "cannot be locked" "$HOME/second-stderr" || fail "wrong message: $(cat "$HOME/second-stderr")"
+    grep -q "another start, register or unregister" "$HOME/second-stderr" || fail "wrong message: $(cat "$HOME/second-stderr")"
 }
 
 running_app_does_not_block_another_start() {
@@ -449,6 +474,224 @@ root_set_only_at_register() {
     [ "$(readlink "$data/data/mods")" = "$state/shared/$app/data/mods" ] || fail "shared path is not in $state"
 }
 
+unregister() {
+    "$deck_tenant" unregister "$app" > /dev/null
+}
+
+keeps_file_that_appears_at_a_wrong_link() {
+    register --shared settings.json
+    local own="$state/homes/42/.var/app/$app/settings.json"
+    put "$state/shared/$app/settings.json" canonical
+    mkdir -p "$(dirname "$own")"
+    ln -s elsewhere "$own"
+    race_at link "rm -f '$own'; echo late > '$own'"
+    "$launcher" 2> "$HOME/stderr" || true
+    assert_race_ran
+    assert_starts_with_data_of 42
+    assert_contents "$(dirname "$own")" late
+    [ "$(cat "$own")" = canonical ] || fail "app does not see the shared file"
+}
+
+keeps_file_that_appears_after_account_change() {
+    register
+    assert_starts_with_data_of 42
+    log_in 43
+    race_at link "rm -f '$data'; echo late > '$data'"
+    "$launcher" 2> "$HOME/stderr" || true
+    assert_race_ran
+    assert_starts_with_data_of 43
+    assert_contents "$HOME/.var/app" late
+}
+
+keeps_file_that_appears_before_the_new_link() {
+    register
+    assert_starts_with_data_of 42
+    log_in 43
+    race_at ln "rm -f '$data'; echo late > '$data'"
+    assert_refuses_naming "$data"
+    assert_race_ran
+    assert_file "$data" late
+    assert_starts_with_data_of 43
+    assert_contents "$HOME/.var/app" late
+}
+
+assert_contents() {
+    grep -rqsx "$2" "$1" || fail "no file under $1 holds '$2'"
+}
+
+next_account_does_not_take_over_after_unregister() {
+    register
+    put "$data/save" from42
+    assert_starts_with_data_of 42
+    unregister
+    assert_file "$data/save" from42
+    log_in 43
+    register
+    assert_starts_with_data_of 43
+    [ ! -e "$data/save" ] || fail "account 43 has the data of account 42"
+    assert_contents_under "$state/homes" from42
+    assert_contents_under "$HOME/.var/app" from42
+}
+
+start_during_unregister() {
+    register
+    put "$data/save" from42
+    assert_starts_with_data_of 42
+    log_in 43
+    [ -z "${1-}" ] || put "$state/homes/43/.var/app/$app/save" from43
+    cp "$launcher" "$HOME/kept-launcher"
+    sed -i 's|\.local/bin/tenant-example|kept-launcher|' "$work/bin/second-launch"
+    race_at cp second-launch
+    PATH="$work/slow-copy:$PATH" unregister
+    assert_race_ran
+    for _ in {1..200}; do [ ! -s "$HOME/second-code" ] || break; sleep 0.05; done
+    grep -rqs from42 "$state/homes/43" && fail "account 43 has the data of account 42"
+    [ "$(cat "$HOME/second-code")" = 1 ] || fail "the start of an unregistered app exited with $(cat "$HOME/second-code")"
+    grep -q "not starting $app, because it is not registered" "$HOME/second-stderr" || fail "wrong message: $(cat "$HOME/second-stderr")"
+    assert_file "$data/save" from42
+    assert_contents_under "$state/homes/42" from42
+    [ -z "${1-}" ] || assert_contents_under "$state/homes/43" from43
+}
+
+start_during_unregister_without_own_copy() {
+    start_during_unregister
+}
+
+start_during_unregister_with_own_copy() {
+    start_during_unregister own
+}
+
+unregister_keeps_everything_when_the_copy_fails() {
+    register
+    put "$data/save" from42
+    put "$data/zz/save" second
+    assert_starts_with_data_of 42
+    local code=0
+    PATH="$work/full-disk:$PATH" unregister 2> "$HOME/stderr" || code=$?
+    [ "$code" = 1 ] || fail "unregister exited with $code, expected 1"
+    grep -q "not unregistering $app" "$HOME/stderr" || fail "wrong message: $(cat "$HOME/stderr")"
+    assert_starts_with_data_of 42
+    assert_contents_under "$state/homes/42" from42 second
+    unregister
+    assert_contents_under "$HOME/.var/app" from42 second
+}
+
+move_to_another_file_system_stops_half_way() {
+    [ -n "$other_disk" ] || fail "this case needs /dev/shm or TMPDIR on another file system"
+    state="$other_disk/tenants"
+    DECK_TENANT_ROOT="$state" register
+    put "$data/save" original
+    put "$data/zz/save" second
+    PATH="$work/full-disk:$PATH" assert_refuses_naming "$data"
+    assert_contents_under "$data" original second
+    KILLED=1 PATH="$work/full-disk:$PATH" "$launcher" 2> /dev/null && fail "the killed start succeeded"
+    assert_contents_under "$data" original second
+    assert_starts_with_data_of 42
+    assert_contents_under "$data/" original second
+    assert_contents_under "$state" original second
+}
+
+starts_while_login_file_is_rewritten() {
+    register
+    race_at flock ': > "$DECK_TENANT_LOGINUSERS"
+(sleep 0.5; log-in 42) 9<&- > /dev/null 2>&1 &'
+    assert_starts_with_data_of 42
+    assert_race_ran
+    printf '"users" { "76561197960265770" { "PersonaName" "a}b' > "$DECK_TENANT_LOGINUSERS"
+    (sleep 0.5; log-in 42) &
+    assert_starts_with_data_of 42
+    [ ! -e "$state/homes/default" ] || fail "the start used the account default"
+}
+
+refuses_when_login_file_stays_incomplete() {
+    register
+    : > "$DECK_TENANT_LOGINUSERS"
+    local code=0
+    "$launcher" 2> "$HOME/stderr" || code=$?
+    [ "$code" = 1 ] && [ ! -e "$HOME/started" ] || fail "launcher exited with $code"
+    grep -q "$DECK_TENANT_LOGINUSERS" "$HOME/stderr" || fail "wrong message: $(cat "$HOME/stderr")"
+    [ ! -e "$state/homes/default" ] || fail "the start used the account default"
+}
+
+guard_ignores_incomplete_login_file() {
+    local guard="${deck_tenant%/*}/deck-tenant-guard"
+    "$guard" handle-login
+    : > "$DECK_TENANT_LOGINUSERS"
+    "$guard" handle-login > /dev/null 2>&1 || true
+    [ "$(cat "$state/last-tenant")" = 42 ] || fail "the guard saw account '$(cat "$state/last-tenant")'"
+}
+
+active_account_in_complete_files() {
+    local got
+    printf '"users"\n{\n"76561197960265770" { "PersonaName" "a}b{\\"" "MostRecent" "1" }\n}\n' > "$DECK_TENANT_LOGINUSERS"
+    got=$("$deck_tenant" active); [ "$got" = 42 ] || fail "got '$got' for a name with braces"
+    printf '"users"\n{\n}\n' > "$DECK_TENANT_LOGINUSERS"
+    got=$("$deck_tenant" active); [ "$got" = default ] || fail "got '$got' without accounts"
+    rm "$DECK_TENANT_LOGINUSERS"
+    got=$("$deck_tenant" active); [ "$got" = default ] || fail "got '$got' without a file"
+}
+
+assert_register_rejects() {
+    local want="$1" code=0; shift
+    "$deck_tenant" register "$@" > /dev/null 2> "$HOME/stderr" || code=$?
+    [ "$code" = 2 ] || fail "register exited with $code for: $*"
+    grep -q -- "$want" "$HOME/stderr" || fail "wrong message: $(cat "$HOME/stderr")"
+    [ ! -e "$HOME/.local/bin" ] && [ ! -e "$HOME/.config" ] || fail "register wrote files for: $*"
+}
+
+register_rejects_shared_paths_inside_each_other() {
+    local example=(--app-id "$app" --name Example)
+    assert_register_rejects "inside" "${example[@]}" --shared data --shared data/mods
+    assert_register_rejects "inside" "${example[@]}" --shared data/mods --shared ./data/
+    assert_register_rejects "relative path" "${example[@]}" --shared .
+    assert_register_rejects "relative path" "${example[@]}" --shared ''
+    register --shared data/mods --shared data/mods2
+    assert_starts_with_data_of 42
+}
+
+shared_path_inside_an_earlier_one() {
+    register --shared data
+    put "$data/data/mods/save" canonical
+    assert_starts_with_data_of 42
+    register --shared data/mods
+    assert_starts_with_data_of 42
+    assert_starts_with_data_of 42
+    assert_file "$data/data/mods/save" canonical
+}
+
+register_rejects_line_breaks() {
+    assert_register_rejects "--name" --app-id "$app" --name $'Example\ntouch pwned #'
+    assert_register_rejects "--app-id" --app-id "$app"$'\ntouch pwned #' --name Example
+    assert_register_rejects "--app-id" --app-id ../../evil --name Example
+    assert_register_rejects "--shared" --app-id "$app" --name Example --shared $'a\nb'
+}
+
+lock_message_names_the_cause() {
+    register
+    write_stub "$HOME/bin/flock" 'echo "flock: broken" >&2; exit 127'
+    PATH="$HOME/bin:$PATH" assert_refuses_naming "cannot be locked"
+    ! grep -qi "another start" "$HOME/stderr" || fail "message names another start: $(cat "$HOME/stderr")"
+}
+
+link_checks_its_arguments() {
+    local args code
+    register
+    for args in "" "$app" "../../evil 42" "org.example.Other 42"; do
+        code=0
+        # shellcheck disable=SC2086
+        "$deck_tenant" _link $args 2> "$HOME/stderr" || code=$?
+        [ "$code" = 1 ] || fail "_link $args exited with $code"
+        grep -q "deck-tenant: not starting" "$HOME/stderr" || fail "wrong message: $(cat "$HOME/stderr")"
+    done
+    [ ! -e "$HOME/evil" ] && [ ! -L "$HOME/evil" ] || fail "_link made a link outside the app data"
+}
+
+desktop_entry_quotes_the_launcher() {
+    "$deck_tenant" register --app-id "$app" --name '100% $x "q" `b` \z' > /dev/null
+    local want="Exec=\"$HOME"'/.local/bin/tenant-100%%-\\$x-\\"q\\"-\\`b\\`-\\\\z" %U'
+    grep -qxF -- "$want" "$HOME/.local/share/applications/$app.desktop" || fail "got $(grep ^Exec "$HOME/.local/share/applications/$app.desktop"), expected $want"
+}
+
 failed=0
 for name in \
     first_start_without_var_app \
@@ -481,7 +724,25 @@ for name in \
     keeps_shared_copy_made_without_the_lock \
     shell_characters_in_root \
     relative_root \
-    root_set_only_at_register; do
+    root_set_only_at_register \
+    keeps_file_that_appears_at_a_wrong_link \
+    keeps_file_that_appears_after_account_change \
+    keeps_file_that_appears_before_the_new_link \
+    next_account_does_not_take_over_after_unregister \
+    start_during_unregister_without_own_copy \
+    start_during_unregister_with_own_copy \
+    unregister_keeps_everything_when_the_copy_fails \
+    move_to_another_file_system_stops_half_way \
+    starts_while_login_file_is_rewritten \
+    refuses_when_login_file_stays_incomplete \
+    guard_ignores_incomplete_login_file \
+    active_account_in_complete_files \
+    register_rejects_shared_paths_inside_each_other \
+    shared_path_inside_an_earlier_one \
+    register_rejects_line_breaks \
+    lock_message_names_the_cause \
+    link_checks_its_arguments \
+    desktop_entry_quotes_the_launcher; do
     set +e
     (set -e; enter_home "$name"; "$name")
     code=$?
