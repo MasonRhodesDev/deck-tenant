@@ -91,8 +91,17 @@ is_registered() {
     [ -n "$1" ] && cut -f1 "$APPS_TSV" 2>/dev/null | grep -qxF -- "$1"
 }
 
+list_app() {
+    local app_id="$1" row="${2:-}"
+    { grep -v "^$app_id	" "$APPS_TSV" || [ $? = 1 ]; } > "$APPS_TSV.tmp" &&
+        { [ -z "$row" ] || printf '%s\n' "$row" >> "$APPS_TSV.tmp"; } &&
+        mv "$APPS_TSV.tmp" "$APPS_TSV" && return
+    rm -f "$APPS_TSV.tmp"
+    return 1
+}
+
 set_aside() {
-    local backup="$1$2" n=1
+    local backup="$1$2" n=1 target
     [ -e "$1" ] || [ -L "$1" ] || return 0
     while [ -e "$backup" ] || [ -L "$backup" ]; do
         n=$((n + 1))
@@ -101,15 +110,23 @@ set_aside() {
     mv -nT "$1" "$backup"
     if [ -e "$1" ] || [ -L "$1" ]; then return; fi
     if [ -L "$backup" ]; then
+        target=$(readlink "$backup")
         rm "$backup"
+        [[ $target == "$STATE_ROOT"/homes/* ]] ||
+            echo "deck-tenant: removed the link $1 to $target. The data there is unchanged and is not taken over" >&2
     else
         echo "deck-tenant: kept the existing $1 as $backup" >&2
     fi
 }
 
+discard_partial() {
+    [ -L "$1" ] || [ ! -d "$1" ] || chmod -R u+rwX "$1"
+    rm -rf "$1"
+}
+
 stage_copy() {
-    rm -rf "$2" && cp -aT "$1" "$2" && return
-    rm -rf "$2"
+    discard_partial "$2" && cp -aT "$1" "$2" && return
+    discard_partial "$2"
     return 1
 }
 
@@ -181,7 +198,7 @@ reject() {
 }
 
 cmd_register() {
-    local app_id="" name="" flags_file="" rel other
+    local app_id="" name="" flags_file="" rel other row
     local -a shared_rels=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -296,13 +313,9 @@ DESK
     # optional 4th column: comma-separated shared subpaths
     mkdir -p "$CONF_DIR"
     touch "$APPS_TSV"
-    grep -v "^$app_id	" "$APPS_TSV" > "$APPS_TSV.tmp" || true
-    if [ ${#shared_rels[@]} -gt 0 ]; then
-        printf '%s\t%s\t%s\t%s\n' "$app_id" "$name" "$wrapper" "$(IFS=,; echo "${shared_rels[*]}")" >> "$APPS_TSV.tmp"
-    else
-        printf '%s\t%s\t%s\n' "$app_id" "$name" "$wrapper" >> "$APPS_TSV.tmp"
-    fi
-    mv "$APPS_TSV.tmp" "$APPS_TSV"
+    row="$app_id	$name	$wrapper"
+    [ ${#shared_rels[@]} -eq 0 ] || row+="	$(IFS=,; echo "${shared_rels[*]}")"
+    list_app "$app_id" "$row" || refuse "not registering $app_id, because $APPS_TSV cannot be written. The list is unchanged"
     echo "registered $name ($app_id): wrapper=$wrapper"
     [ ${#shared_rels[@]} -gt 0 ] && echo "shared (canonical) subpaths: ${shared_rels[*]}"
     echo "run deck-tenant-steam-sync (Steam closed) to ensure per-profile Steam shortcuts"
@@ -373,7 +386,7 @@ cmd_unregister() {
         fi
     fi
     rm -f "$wrapper" "$HOME/.local/share/applications/$app_id.desktop" "$STATE_ROOT/active/$app_id"
-    grep -v "^$app_id	" "$APPS_TSV" > "$APPS_TSV.tmp" || true; mv "$APPS_TSV.tmp" "$APPS_TSV"
+    list_app "$app_id" || refuse "$app_id stays in the list, because $APPS_TSV cannot be written. Run unregister again"
     echo "unregistered $name ($app_id); tenant data kept under $STATE_ROOT/homes/"
     echo "note: Steam shortcuts still point at the removed wrapper — re-run deck-tenant-steam-sync or edit them"
 }

@@ -267,11 +267,17 @@ flowchart TD
 - A start checks the active account for the last time just before it runs the
   app. If the account changes after that and the same app is started again before
   the first one has opened its data, the first one can open the data of the new
-  account.
+  account. It can also create a directory in the moment without a link and run on
+  that. The new start then refuses, and the next one keeps the directory as
+  `.pre-deck-tenant`.
 - The first account that starts an app takes over its existing data, but only
-  while no account has its own copy. Other data in the way is kept as
+  while no account has its own copy. Other files and directories in the way are
+  kept as
   `~/.var/app/<app-id>.pre-deck-tenant`, with a number added when that name is
   taken. Delete these copies when you no longer need them.
+- If `~/.var/app/<app-id>` is a link that you made, for example to an SD card, the
+  first start removes the link and prints its target. The data there stays where
+  it is, but no account takes it over.
 - When the state directory is on another file system, the first start copies the
   existing data and keeps the original as `.pre-deck-tenant`. If the copy stops
   half way, the original stays in place and the next start copies again.
@@ -282,5 +288,7 @@ flowchart TD
   `.pre-deck-tenant`. Each cycle leaves one full copy.
 - Launchers that an older version wrote do not have these checks. This command
   lists them. Run `deck-tenant register` again with the same options for each one:
-  `grep -L _link ~/.local/bin/tenant-*`
+  `grep -L _link ~/.local/bin/tenant-*`. When the login file is empty or not
+  readable, such a launcher still starts the app, and can move existing data to
+  `~/.local/share/deck-tenant/homes/.var/app/<app-id>`.
 - With no Steam login (fresh device), the tenant is `default`.
