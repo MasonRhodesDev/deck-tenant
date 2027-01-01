@@ -229,7 +229,7 @@ flowchart TD
   `~/.local/share/deck-tenant/shared/<app-id>/`. The first account that
   brings real data at a shared subpath seeds the canonical copy; a later
   account's own copy is set aside as `<path>.local`, or `<path>.local.2` and so on when
-  that name is taken. It is not merged.
+  that name is taken. It is not merged. Shared paths cannot be inside each other.
 - **Process tracking** — every launch is ownership-tagged: flatpak instances
   are recorded (instance-id → tenant) by `deck-tenant _track`. `deck-tenant
   ps` lists them; the guard kills precisely by owner.
@@ -261,11 +261,26 @@ flowchart TD
   launching (single-instance apps would otherwise focus the previous
   tenant's session).
 - A launcher does not start the app when it cannot link the data of the active
-  account. It prints the reason to stderr, so if an app does not open, run its
-  launcher `~/.local/bin/tenant-<name>` in a terminal.
-- App data that is not a link when an account already has its own copy is kept as
+  account, when the account changes while it links, or when the Steam login file
+  stays incomplete for 5 seconds. It prints the reason to stderr, so if an app
+  does not open, run its launcher `~/.local/bin/tenant-<name>` in a terminal.
+- A start checks the active account for the last time just before it runs the
+  app. If the account changes after that and the same app is started again before
+  the first one has opened its data, the first one can open the data of the new
+  account.
+- The first account that starts an app takes over its existing data, but only
+  while no account has its own copy. Other data in the way is kept as
   `~/.var/app/<app-id>.pre-deck-tenant`, with a number added when that name is
   taken. Delete these copies when you no longer need them.
-- Launchers from version 0.3.1 or earlier do not have these checks. Run
-  `deck-tenant register` again with the same options for each app.
+- When the state directory is on another file system, the first start copies the
+  existing data and keeps the original as `.pre-deck-tenant`. If the copy stops
+  half way, the original stays in place and the next start copies again.
+- `deck-tenant unregister` leaves a copy of the data of the account that used the
+  app last in `~/.var/app/<app-id>`, and prints which account that is. Every
+  account that opens the app after that sees this data. When the app is
+  registered again, each account gets its own copy back, and this data is kept as
+  `.pre-deck-tenant`. Each cycle leaves one full copy.
+- Launchers that an older version wrote do not have these checks. This command
+  lists them. Run `deck-tenant register` again with the same options for each one:
+  `grep -L _link ~/.local/bin/tenant-*`
 - With no Steam login (fresh device), the tenant is `default`.
