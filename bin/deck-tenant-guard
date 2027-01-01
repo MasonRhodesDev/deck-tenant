@@ -103,7 +103,7 @@ restart_registered_running() {
 cmd_handle_login() {
     mkdir -p "$STATE_ROOT"
     local uid last
-    uid=$("$DT" active)
+    uid=$("$DT" active) || exit 1
     last=$(cat "$LAST" 2>/dev/null || echo "")
     if [ -n "$last" ] && [ -n "$uid" ] && [ "$uid" != "$last" ]; then
         log "steam account changed ($last -> $uid)"
