@@ -93,7 +93,7 @@ is_registered() {
 
 list_app() {
     local app_id="$1" row="${2:-}"
-    { grep -v "^$app_id	" "$APPS_TSV" || [ $? = 1 ]; } > "$APPS_TSV.tmp" &&
+    awk -F'\t' -v id="$app_id" '$1 "" != id' "$APPS_TSV" > "$APPS_TSV.tmp" &&
         { [ -z "$row" ] || printf '%s\n' "$row" >> "$APPS_TSV.tmp"; } &&
         mv "$APPS_TSV.tmp" "$APPS_TSV" && return
     rm -f "$APPS_TSV.tmp"
@@ -367,7 +367,7 @@ cmd_unregister() {
     local line name wrapper real="$HOME/.var/app/$app_id" link="" partial source owner
     lock "not unregistering $app_id"
     is_registered "$app_id" || { echo "not registered: $app_id" >&2; exit 1; }
-    line=$(grep "^$app_id	" "$APPS_TSV")
+    line=$(awk -F'\t' -v id="$app_id" '$1 "" == id' "$APPS_TSV")
     name=$(echo "$line" | cut -f2); wrapper=$(echo "$line" | cut -f3)
     link=$(readlink "$real")
     partial="$real.deck-tenant-partial"
