@@ -104,14 +104,26 @@ units from the profile instead:
 
 ```sh
 mkdir -p ~/.config/systemd/user
-ln -sf ~/.nix-profile/lib/systemd/user/deck-tenant-* ~/.config/systemd/user/
+ls ~/.nix-profile/lib/systemd/user/deck-tenant-* &&
+    ln -sf ~/.nix-profile/lib/systemd/user/deck-tenant-* ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now deck-tenant-login.path \
     deck-tenant-steamwatch.path deck-tenant-steamwatch.service
 ```
 
-The units follow the profile. After an update, run
-`systemctl --user daemon-reload` or log in again.
+If `ls` finds no files, your profile is in another place. With
+`use-xdg-base-directories`, it is `~/.local/state/nix/profile`.
+
+`systemctl --user disable` also removes the links from
+`~/.config/systemd/user`. To enable the units again, run all the commands above.
+
+The units follow the profile. After an update, log in again or run these
+commands. The second one replaces a guard that still runs the old version:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user try-restart deck-tenant-steamwatch.service
+```
 
 On NixOS, add the flake as the input `deck-tenant`, then add this to the
 configuration, where `package` is
@@ -189,7 +201,7 @@ flowchart TD
         last["last-tenant"]
     end
 
-    wrapper["registered flatpak wrapper:<br/>symlink-swap ~/.var/app/&lt;id&gt; to the active account's copy,<br/>_shared links canonical subpaths,<br/>then flatpak run under _track"]
+    wrapper["registered flatpak wrapper:<br/>symlink-swap ~/.var/app/&lt;id&gt; to the active account's copy,<br/>_link links canonical subpaths too,<br/>then flatpak run under _track"]
 
     realhome["real ~ — everything unregistered:<br/>one canonical copy, never symlinked,<br/>$HOME never overridden"]
 
@@ -212,11 +224,12 @@ flowchart TD
   wrapper swaps `~/.var/app/<app-id>` to the active account's copy at launch.
 - **`--shared` subpaths** — per-app canonical dirs inside a registered app's
   data dir (declared at registration, stored in `apps.tsv` col 4). The
-  wrapper calls `deck-tenant _shared` before every launch, which symlinks
+  wrapper calls `deck-tenant _link` before every launch, which symlinks
   each subpath to the one copy under
   `~/.local/share/deck-tenant/shared/<app-id>/`. The first account that
   brings real data at a shared subpath seeds the canonical copy; a later
-  account's own copy is set aside as `<path>.local`, never merged or lost.
+  account's own copy is set aside as `<path>.local`, or `<path>.local.2` and so on when
+  that name is taken. It is not merged.
 - **Process tracking** — every launch is ownership-tagged: flatpak instances
   are recorded (instance-id → tenant) by `deck-tenant _track`. `deck-tenant
   ps` lists them; the guard kills precisely by owner.
@@ -247,4 +260,12 @@ flowchart TD
 - Registered wrappers kill an instance left by another tenant before
   launching (single-instance apps would otherwise focus the previous
   tenant's session).
+- A launcher does not start the app when it cannot link the data of the active
+  account. It prints the reason to stderr, so if an app does not open, run its
+  launcher `~/.local/bin/tenant-<name>` in a terminal.
+- App data that is not a link when an account already has its own copy is kept as
+  `~/.var/app/<app-id>.pre-deck-tenant`, with a number added when that name is
+  taken. Delete these copies when you no longer need them.
+- Launchers from version 0.3.1 or earlier do not have these checks. Run
+  `deck-tenant register` again with the same options for each app.
 - With no Steam login (fresh device), the tenant is `default`.

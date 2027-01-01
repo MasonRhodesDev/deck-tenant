@@ -32,6 +32,7 @@
 set -u
 
 STATE_ROOT="${DECK_TENANT_ROOT:-$HOME/.local/share/deck-tenant}"
+[[ $STATE_ROOT = /* ]] || STATE_ROOT="$PWD/$STATE_ROOT"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/deck-tenant"
 APPS_TSV="$CONF_DIR/apps.tsv"
 LOGINUSERS="${DECK_TENANT_LOGINUSERS:-$HOME/.steam/steam/config/loginusers.vdf}"
@@ -63,39 +64,76 @@ tenant_home() {
     echo "$home"
 }
 
+set_aside() {
+    local backup="$1$2" n=1
+    while [ -e "$backup" ] || [ -L "$backup" ]; do
+        n=$((n + 1))
+        backup="$1$2.$n"
+    done
+    mv -nT "$1" "$backup"
+    [ -e "$1" ] || [ -L "$1" ] || echo "deck-tenant: kept the existing $1 as $backup" >&2
+}
+
+lock_links() {
+    if ! { mkdir -p "$STATE_ROOT" && exec 9< "$STATE_ROOT" && flock -w 30 9; }; then
+        echo "deck-tenant: not starting $1, because $STATE_ROOT cannot be locked. Another start may still be moving app data" >&2
+        exit 1
+    fi
+}
+
+link_to_copy() {
+    local copy="$1" path="$2" suffix="$3"
+    if [ -e "$path" ] && [ ! -L "$path" ]; then
+        if [ -e "$copy" ]; then
+            set_aside "$path" "$suffix"
+        else
+            mkdir -p "$(dirname "$copy")" && mv -nT "$path" "$copy"
+        fi
+    fi
+    if [ "$(readlink "$path")" != "$copy" ]; then
+        local replace=()
+        [ ! -L "$path" ] || replace=(-fn)
+        mkdir -p "$(dirname "$path")" || return
+        ln -sT "${replace[@]}" "$copy" "$path" || [ "$(readlink "$path")" = "$copy" ] || return
+    fi
+    [ -e "$copy" ] || mkdir -p "$copy"
+}
+
 # _shared <app-id> <tenant> <rel>… : ensure per-app canonical subpaths inside
 # the tenant's copy of the app dir are symlinks to the ONE shared copy under
 # $STATE_ROOT/shared/<app-id>/<rel>. The first tenant that brings real data
 # at a shared subpath seeds the canonical copy (adoption); a later tenant's
-# real data at that path is set aside as <path>.local rather than merged.
-# Called by generated wrappers before every launch, so fixes here apply
-# without regenerating wrappers.
+# real data at that path is set aside as <path>.local (or <path>.local.2, …)
+# rather than merged.
+# Called by _link, and directly by wrappers generated before _link existed.
 cmd__shared() {
     local app_id="$1" tenant="$2"; shift 2
-    local tenant_dir="$STATE_ROOT/homes/$tenant/.var/app/$app_id"
     local rel canon dst
     for rel in "$@"; do
         canon="$STATE_ROOT/shared/$app_id/$rel"
-        dst="$tenant_dir/$rel"
-        if [ ! -e "$canon" ]; then
-            mkdir -p "$(dirname "$canon")"
-            if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-                mv "$dst" "$canon"
-            else
-                mkdir -p "$canon"
-            fi
-        fi
-        if [ -L "$dst" ]; then
-            [ "$(readlink "$dst")" = "$canon" ] || ln -sfn "$canon" "$dst"
-        elif [ -e "$dst" ]; then
-            echo "deck-tenant: $rel is shared but tenant $tenant has its own copy — keeping it at $dst.local" >&2
-            mv "$dst" "$dst.local"
-            ln -sfn "$canon" "$dst"
-        else
-            mkdir -p "$(dirname "$dst")"
-            ln -sfn "$canon" "$dst"
-        fi
+        dst="$STATE_ROOT/homes/$tenant/.var/app/$app_id/$rel"
+        link_to_copy "$canon" "$dst" .local || {
+            echo "deck-tenant: not starting $app_id, because $dst cannot be linked to the shared copy $canon" >&2
+            exit 1; }
     done
+}
+
+# _link <app-id> <tenant> [<rel>…] : point ~/.var/app/<app-id> at the tenant's
+# copy, then provision its shared subpaths. App data that is already there is
+# adopted by a tenant without a copy, and set aside otherwise. Called by
+# generated wrappers before every launch, so fixes here apply without
+# regenerating wrappers.
+cmd__link() {
+    local app_id="$1" tenant="$2"
+    local tenant_dir="$STATE_ROOT/homes/$tenant/.var/app/$app_id"
+    local real_dir="$HOME/.var/app/$app_id"
+    [ "$(active_id)" = "$tenant" ] || {
+        echo "deck-tenant: not starting $app_id, because account $tenant is no longer active" >&2
+        exit 1; }
+    link_to_copy "$tenant_dir" "$real_dir" .pre-deck-tenant || {
+        echo "deck-tenant: not starting $app_id, because $real_dir cannot be linked to $tenant_dir" >&2
+        exit 1; }
+    cmd__shared "$@"
 }
 
 cmd_register() {
@@ -129,14 +167,6 @@ cmd_register() {
     mkdir -p "$(dirname "$wrapper")"
     self=$(readlink -f "$0")
 
-    # --shared subpaths: provisioned by `_shared` on every launch (logic lives
-    # here, not in the wrapper, so fixes apply without re-registering).
-    local shared_call=""
-    if [ ${#shared_rels[@]} -gt 0 ]; then
-        shared_call="# Canonical subpaths (mods, instances, …): one copy for every account.
-\"$self\" _shared \"$app_id\" \"\$current\"$(printf ' %q' "${shared_rels[@]}")"
-    fi
-
     # the app itself must exist before we point launchers at it
     if ! flatpak info "$app_id" >/dev/null 2>&1; then
         echo "deck-tenant: installing $app_id from flathub"
@@ -153,46 +183,40 @@ cmd_register() {
     # The whole app-data dir is the unit of isolation, so no app-internal
     # path knowledge is needed, and $HOME stays real (portals, zypak, KDE
     # theming all unaffected).
+    local q_self q_root q_app q_flags_file q_shared=""
+    printf -v q_self %q "$self"
+    printf -v q_root %q "$STATE_ROOT"
+    printf -v q_app %q "$app_id"
+    printf -v q_flags_file %q "$flags_file"
+    [ ${#shared_rels[@]} -eq 0 ] || printf -v q_shared ' %q' "${shared_rels[@]}"
     cat > "$wrapper" <<WRAP
 #!/bin/bash
 # Generated by deck-tenant: launch $name ($app_id) as the active tenant.
 set -u
-current=\$("$self" active)
-tenant_dir="$STATE_ROOT/homes/\$current/.var/app/$app_id"
-real_dir="\$HOME/.var/app/$app_id"
+self=$q_self
+root=$q_root
+app=$q_app
+FLAGS_FILE=$q_flags_file
+current=\$("\$self" active)
 
 # Apps are single-instance per config dir; an instance from another tenant
 # must not be focused into this one's session.
-marker="$STATE_ROOT/active/$app_id"
+marker="\$root/active/\$app"
 if [ -f "\$marker" ] && [ "\$(cat "\$marker" 2>/dev/null)" != "\$current" ]; then
-    if flatpak ps --columns=application 2>/dev/null | grep -qx "$app_id"; then
-        flatpak kill "$app_id" 2>/dev/null
-        for _ in \$(seq 1 20); do flatpak ps --columns=application 2>/dev/null | grep -qx "$app_id" || break; sleep 0.5; done
+    if flatpak ps --columns=application 2>/dev/null | grep -qx "\$app"; then
+        flatpak kill "\$app" 2>/dev/null
+        for _ in \$(seq 1 20); do flatpak ps --columns=application 2>/dev/null | grep -qx "\$app" || break; sleep 0.5; done
     fi
 fi
-mkdir -p "$STATE_ROOT/active"; printf '%s\n' "\$current" > "\$marker"
+mkdir -p "\$root/active"; printf '%s\n' "\$current" > "\$marker"
 
-# Adopt any pre-existing (pre-deck-tenant) app data as the current tenant's.
-if [ -e "\$real_dir" ] && [ ! -L "\$real_dir" ]; then
-    if [ -e "\$tenant_dir" ]; then
-        mv "\$real_dir" "\$real_dir.pre-deck-tenant"
-    else
-        mkdir -p "\$(dirname "\$tenant_dir")"
-        mv "\$real_dir" "\$tenant_dir"
-    fi
-fi
-if ! { mkdir -p "\$tenant_dir" "\$(dirname "\$real_dir")" && ln -sfnT "\$tenant_dir" "\$real_dir"; }; then
-    echo "deck-tenant: not starting $app_id, because \$real_dir cannot be linked to the data of account \$current" >&2
-    exit 1
-fi
-$shared_call
+DECK_TENANT_ROOT="\$root" "\$self" _link "\$app" "\$current"$q_shared || exit 1
 
 flags=()
-FLAGS_FILE="${flags_file}"
 if [ -n "\$FLAGS_FILE" ] && [ -f "\$FLAGS_FILE" ]; then
     mapfile -t flags < <(grep -v '^\s*#' "\$FLAGS_FILE" | grep -v '^\s*\$')
 fi
-exec "$self" _track "$app_id" "\$current" -- flatpak run "$app_id" "\${flags[@]}" "\$@"
+exec "\$self" _track "\$app" "\$current" -- flatpak run "\$app" "\${flags[@]}" "\$@"
 WRAP
     chmod 755 "$wrapper"
 
@@ -356,7 +380,8 @@ case "${1:-}" in
     unregister) shift; cmd_unregister "$@" ;;
     ps)       cmd_ps ;;
     _track)   shift; cmd__track "$@" ;;
-    _shared)  shift; cmd__shared "$@" ;;
+    _link)    shift; lock_links "$1"; cmd__link "$@" ;;
+    _shared)  shift; lock_links "$1"; cmd__shared "$@" ;;
     list)     cmd_list ;;
     setup)    cmd_setup ;;
     *) awk 'NR < 2 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; exit 2 ;;
