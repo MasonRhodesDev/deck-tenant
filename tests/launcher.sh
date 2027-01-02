@@ -653,6 +653,18 @@ keeps_app_list_when_it_cannot_be_written() {
     [ ! -s "$list" ] || fail "the list still holds $(cat "$list")"
 }
 
+keeps_other_app_when_ids_differ_only_by_a_dot() {
+    local list="$HOME/.config/deck-tenant/apps.tsv" other=org-example.App
+    "$deck_tenant" register --app-id "$other" --name Other > /dev/null
+    register
+    [ "$(cut -f1 "$list")" = "$other"$'\n'"$app" ] || fail "after register the list holds $(cut -f1 "$list")"
+    "$HOME/.local/bin/tenant-other" 2> "$HOME/stderr" || fail "the other app refused: $(cat "$HOME/stderr")"
+    unregister
+    [ "$(cut -f1 "$list")" = "$other" ] || fail "after unregister the list holds $(cut -f1 "$list")"
+    [ ! -e "$launcher" ] || fail "the launcher of $app stays"
+    "$HOME/.local/bin/tenant-other" 2> "$HOME/stderr" || fail "the other app refused: $(cat "$HOME/stderr")"
+}
+
 names_the_target_of_a_removed_link() {
     register
     put "$HOME/card/save" original
@@ -811,6 +823,7 @@ for name in \
     copies_read_only_directory_again_after_a_stop \
     unregisters_read_only_directory_after_a_stop \
     keeps_app_list_when_it_cannot_be_written \
+    keeps_other_app_when_ids_differ_only_by_a_dot \
     names_the_target_of_a_removed_link \
     starts_while_login_file_is_rewritten \
     refuses_when_login_file_stays_incomplete \
